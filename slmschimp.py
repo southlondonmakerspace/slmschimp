@@ -819,8 +819,7 @@ class Discourse:
         if response.status_code == 200:
             logging.debug(f'send_to_topic: Reply posted successfully!')
         else:
-            logging.error(f'send_to_topic: Error posting reply:',
-                          response.status_code)
+            logging.error(f'send_to_topic: Error posting reply: {response.status_code} {response.text[:200]}')
         return response
 
     @staticmethod
@@ -835,8 +834,7 @@ class Discourse:
         if response.status_code == 200:
             logging.debug(f'send_private_msg: Reply posted successfully!')
         else:
-            logging.error(f'send_private_msg: Error posting reply:',
-                          response.status_code)
+            logging.error(f'send_private_msg: Error posting reply: {response.status_code} {response.text[:200]}')
         return response
 
     @staticmethod
@@ -850,31 +848,46 @@ class Discourse:
         return response
 
     @staticmethod
-    def check_table_heading():
-        response = None
-        # check if the table header needs to be created  for the new month.
-        welcome_table_topic_id = os.getenv('WELCOME_TABLE_TOPIC_ID')
-        url = Discourse.base_url + f'/t/{welcome_table_topic_id}.json'
-        try:
-            response = requests.get(url, headers=Discourse.headers)
-        except Exception as error:
-            logging.error(f"check_table_heading: {error}")
+    def own_username():
+        """ The Discourse username the API key belongs to, looked up once. """
+        if not getattr(Discourse, '_own_username', None):
+            response = requests.get(Discourse.base_url + '/session/current.json',
+                                    headers=Discourse.headers)
+            response.raise_for_status()
+            Discourse._own_username = response.json()['current_user']['username']
+        return Discourse._own_username
+
+    @staticmethod
+    def latest_own_post(topic_id, marker):
+        """ The newest post in a topic written by this script that contains marker, as
+        (post_id, raw), or (None, None). Replies from people and notices such as
+        'Removed @someone' are skipped, so they no longer make the script start a new post. """
+        response = requests.get(Discourse.base_url + f'/t/{topic_id}.json', headers=Discourse.headers)
         if response.status_code != 200:
-            logging.error(f'check_table_heading: Discourse api error. {response.status_code}')
             time.sleep(2)
-            response = requests.get(url, headers=Discourse.headers)
+            response = requests.get(Discourse.base_url + f'/t/{topic_id}.json', headers=Discourse.headers)
+        response.raise_for_status()
+        me = Discourse.own_username()
+        for post_id in reversed(response.json()['post_stream']['stream']):
+            post = Discourse.retrieve_single_post(post_id)
+            if post is None or post.status_code != 200:
+                continue
+            post = post.json()
+            if post.get('username') == me and marker in (post.get('raw') or ''):
+                return post_id, post['raw']
+        return None, None
 
-        most_recent_post_id = response.json().get('post_stream').get('stream')[-1]
-
-        post = Discourse.retrieve_single_post(most_recent_post_id)
-        raw_string = post.json().get('raw')
+    @staticmethod
+    def check_table_heading():
+        # check if the table header needs to be created  for the new month.
+        _, raw_string = Discourse.latest_own_post(os.getenv('WELCOME_TABLE_TOPIC_ID'),
+                                                  '# Membership invites')
+        raw_string = raw_string or ''
         search_pattern = r"# Membership invites (\w+ \d{4})"
         match = re.search(search_pattern, raw_string)
         if not match:
-            """Most likely cause: Somebody replied to the slmschimp post on 
-            Discourse. Naughty!"""
-            logging.warning(f"Discourse.check_table_heading: No match in "
-                            f"re.search. Creating new heading just to be safe.")
+            logging.warning("Discourse.check_table_heading: No table post by this "
+                            "account found. Creating new heading.")
             Discourse.create_welcome_table_header()
             return True
         elif match:
@@ -911,26 +924,15 @@ class Discourse:
         if response.status_code == 200:
             logging.debug(f'create_new_post: Reply posted successfully!')
         else:
-            logging.error(f'create_new_post: Error posting reply:',
-                          response.status_code)
+            logging.error(f'create_new_post: Error posting reply: {response.status_code} {response.text[:200]}')
         return response
 
     @staticmethod
     def append_logs():
         response = None
         log_topic_id = os.getenv('LOG_TOPIC_ID')
-        url = Discourse.base_url + f'/t/{log_topic_id}.json'
-        try:
-            response = requests.get(url, headers=Discourse.headers)
-        except Exception as error:
-            logging.error(f"append_logs: {error}")
-        if response.status_code != 200:
-            logging.error(f'append_logs: Discourse API error. {response.status_code}')
-            time.sleep(2)
-            response = requests.get(url, headers=Discourse.headers)
-        most_recent_post_id = response.json().get('post_stream').get('stream')[-1]
-        latest_log_post = Discourse.retrieve_single_post(most_recent_post_id)
-        llp_raw = latest_log_post.json().get('raw')
+        most_recent_post_id, llp_raw = Discourse.latest_own_post(log_topic_id, '## SLMSchimp Logs')
+        llp_raw = llp_raw or ''
         # let's remove the final [/details]
         if llp_raw.endswith("\n</details>"):
             llp_raw = llp_raw[:-len("\n</details>")]
@@ -942,7 +944,16 @@ class Discourse:
         month_num = 0
         match = re.search(pattern, llp_raw)
         if not match:
-            Discourse.create_new_post()  # failsafe, in case somebody has replied to the log post, or else...
+            # No log post by this account yet: start one, then use it.
+            Discourse.create_new_post()
+            most_recent_post_id, llp_raw = Discourse.latest_own_post(log_topic_id, '## SLMSchimp Logs')
+            llp_raw = llp_raw or ''
+            if llp_raw.endswith("\n</details>"):
+                llp_raw = llp_raw[:-len("\n</details>")]
+            match = re.search(pattern, llp_raw)
+        if not match:
+            logging.error('append_logs: No log post by this account found.')
+            return None
         else:
             month_str, year_str = match.groups()
             month_dict = {"January": 1, "February": 2, "March": 3, "April": 4, "May": 5, "June": 6, "July": 7,
@@ -956,17 +967,8 @@ class Discourse:
         else:
             logging.info(f'append_logs: New month, creating new post.')
             Discourse.create_new_post()
-            try:
-                response = requests.get(url, headers=Discourse.headers)
-            except Exception as error:
-                logging.error(f"append_logs: {error}")
-            if response.status_code != 200:
-                logging.error(f'append_logs: Discourse API error. {response.status_code}')
-                time.sleep(2)
-                response = requests.get(url, headers=Discourse.headers)
-            most_recent_post_id = response.json().get('post_stream').get('stream')[-1]
-            latest_log_post = Discourse.retrieve_single_post(most_recent_post_id)
-            llp_raw = latest_log_post.json().get('raw')
+            most_recent_post_id, llp_raw = Discourse.latest_own_post(log_topic_id, '## SLMSchimp Logs')
+            llp_raw = llp_raw or ''
             # let's remove the final [/details]
             if llp_raw.endswith("\n</details>"):
                 llp_raw = llp_raw[:-len("\n</details>")]
@@ -989,6 +991,10 @@ class Discourse:
             response = requests.put(url, headers=Discourse.headers, json=data)
         except Exception as error:
             logging.error(f'append_logs: {error}')
+            return None
+        if response.status_code != 200:
+            logging.error(f'append_logs: Discourse refused the edit. '
+                          f'{response.status_code} {response.text[:200]}')
         return response
 
 
@@ -1020,21 +1026,11 @@ class Discourse:
     @staticmethod
     def update_welcome_table(raw):
         response = None
-        welcome_table_topic_id = os.getenv('WELCOME_TABLE_TOPIC_ID')
-        url = Discourse.base_url + f'/t/{welcome_table_topic_id}.json'
-        try:
-            response = requests.get(url, headers=Discourse.headers)
-        except Exception as error:
-            logging.error(f"update_welcome_table: {error}")
-        if response.status_code != 200:
-            logging.error(f'update_welcome_table: Discourse API error. {response.status_code}')
-            time.sleep(2)
-            response = requests.get(url, headers=Discourse.headers)
-        most_recent_post_id = response.json().get('post_stream').get('stream')[-1]
-
-        # Now retrieve the raw content from that message and add the new bits
-        post = Discourse.retrieve_single_post(most_recent_post_id)
-        old_raw = post.json().get('raw')
+        most_recent_post_id, old_raw = Discourse.latest_own_post(
+            os.getenv('WELCOME_TABLE_TOPIC_ID'), '# Membership invites')
+        if not most_recent_post_id:
+            logging.error('update_welcome_table: No table post by this account found.')
+            return None
         new_raw = old_raw + raw
         # Otherwise the old raw content will be overwritten.
         url = Discourse.base_url + f'/posts/{most_recent_post_id}.json'
@@ -1044,6 +1040,10 @@ class Discourse:
             response = requests.put(url, headers=Discourse.headers, json=data)
         except Exception as error:
             logging.error(f"update_welcome_table: {error}")
+            return None
+        if response.status_code != 200:
+            logging.error(f'update_welcome_table: Discourse refused the edit. '
+                          f'{response.status_code} {response.text[:200]}')
         return response
 
     @staticmethod
@@ -1065,8 +1065,7 @@ class Discourse:
         if response.status_code == 200:
             logging.debug(f'create_new_welcome_table: Reply posted successfully!')
         else:
-            logging.error(f'create_new_welcome_table: Error posting reply:',
-                          response.status_code)
+            logging.error(f'create_new_welcome_table: Error posting reply: {response.status_code} {response.text[:200]}')
             """ remember to get the new topic-id with response.json().get('id') """
         return response
 
@@ -1148,7 +1147,7 @@ def main():
 
 
 if __name__ == '__main__':
-    logging.info('SLMSChimp v1.2 (2026-09-19)')
+    logging.info('SLMSChimp v1.3 (2026-12-10)')
     
     mc = MailChimpAPI()
     automation = Automation()
