@@ -1,5 +1,5 @@
 # slmschimp
-### version 1.3
+### version 1.4
 
 to run
  - .env file with credentials
