@@ -272,7 +272,6 @@ class MailChimpAPI:
                     "inline_css": False,
                     "auto_tweet": False,
                     "fb_comments": True,
-                    "template_id": 10091262,
                     "drag_and_drop": False},
                 "tracking": {
                     "opens": True,
@@ -699,14 +698,10 @@ class Automation:
             """ create new campaing and update content, i.e. OE Date and URL"""
             self.api.create_campaign()
 
-            campaign_content = self.api.get_campaign_content(self.api.draft_campaign_id())
-            campaign_html = campaign_content['html']
+            campaign_content = self.api.get_campaign_content(self.api.last_campaign_id())
             updated_content = self.update_campaign_content(
                 campaign_content, Discourse.get_openeve_date_and_url())
-            # Only upload when the date or URL really changed: Mailchimp refuses
-            # html uploads to campaigns built in the new block editor
-            if updated_content['html'] != campaign_html:
-                self.api.set_campaign_content(self.api.draft_campaign_id(), updated_content)
+            self.api.set_campaign_content(self.api.draft_campaign_id(), updated_content)
             time.sleep(5)
 
             self.api.get_campaign_info(self.api.draft_campaign_id())
