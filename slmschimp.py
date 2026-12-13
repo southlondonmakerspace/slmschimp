@@ -26,7 +26,7 @@ import requests
 import logging
 import argparse
 from tabulate import tabulate
-from datetime import datetime
+from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
 load_dotenv()  # loads variables from .env file into environment.
@@ -288,8 +288,8 @@ class MailChimpAPI:
                     "title": ""
                 }
                 }
-        # No template_id or content_type "multichannel": since Dec 2026 Mailchimp gives those
-        # campaigns a block editor (Nuni) document, and the API then refuses raw HTML content.
+        # No template_id or content_type "multichannel": Mailchimp gives those campaigns a
+        # block editor (Nuni) document, and the API then refuses raw HTML content.
         data["settings"]["title"] = "Membership invite " + self.iso_date
         try:
             response = requests.post(url, json=data, auth=self.auth)
@@ -618,6 +618,9 @@ class Automation:
             month_number = month_dict[month_name]
             today = datetime.today()
             target_date = today.replace(day=int(day_number), month=month_number)
+            # The text has no year: a date well in the past means next year
+            if target_date.date() < today.date() - timedelta(days=31):
+                target_date = target_date.replace(year=today.year + 1)
             date = target_date.date()
             result.append(date)
 
@@ -1153,7 +1156,7 @@ def main():
 
 
 if __name__ == '__main__':
-    logging.info('SLMSChimp v1.3 (2026-12-10)')
+    logging.info('SLMSChimp v1.5 (2026-12-13)')
     
     mc = MailChimpAPI()
     automation = Automation()
