@@ -1156,7 +1156,17 @@ def main():
 
 
 if __name__ == '__main__':
-    logging.info('SLMSChimp v1.5 (2026-12-13)')
+    logging.info('SLMSChimp v1.6 (2026-12-13)')
+
+    # Only one run at a time. Two overlapping runs (cron plus a manual run) sent
+    # duplicate invites and re-subscribed contacts the other run had archived.
+    import fcntl
+    lock_file = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'slmschimp.lock'), 'w')
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        logging.warning('SLMSChimp is already running. Exiting without doing anything.')
+        sys.exit(0)
     
     mc = MailChimpAPI()
     automation = Automation()
