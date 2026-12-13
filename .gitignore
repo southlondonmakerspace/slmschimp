@@ -3,3 +3,4 @@
 .env
 venv/
 slmschimp.lock
+__pycache__/
