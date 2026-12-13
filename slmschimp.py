@@ -272,7 +272,6 @@ class MailChimpAPI:
                     "inline_css": False,
                     "auto_tweet": False,
                     "fb_comments": True,
-                    "template_id": 10091262,
                     "drag_and_drop": False},
                 "tracking": {
                     "opens": True,
@@ -287,9 +286,10 @@ class MailChimpAPI:
                     "image_url": "",
                     "description": "",
                     "title": ""
-                },
-                "content_type": "multichannel"
                 }
+                }
+        # No template_id or content_type "multichannel": since Dec 2026 Mailchimp gives those
+        # campaigns a block editor (Nuni) document, and the API then refuses raw HTML content.
         data["settings"]["title"] = "Membership invite " + self.iso_date
         try:
             response = requests.post(url, json=data, auth=self.auth)
@@ -699,7 +699,11 @@ class Automation:
             campaign_content = self.api.get_campaign_content(self.api.last_campaign_id())
             updated_content = self.update_campaign_content(
                 campaign_content, Discourse.get_openeve_date_and_url())
-            self.api.set_campaign_content(self.api.draft_campaign_id(), updated_content)
+            draft_id = self.api.draft_campaign_id()
+            res = self.api.set_campaign_content(draft_id, updated_content)
+            if not hasattr(res, 'status_code') or res.status_code != 200:
+                self.api.delete_campaign(draft_id)
+                raise Exception(f"automate: could not set content on draft {draft_id}, draft deleted")
             time.sleep(5)
 
             self.api.get_campaign_info(self.api.draft_campaign_id())
@@ -714,7 +718,9 @@ class Automation:
             
             res = self.api.get_campaign_checklist(self.api.draft_campaign_id())
             if res.json()['is_ready'] != True:
-                raise Exception("campaign_checklist not ready!")
+                problems = [i.get('heading') for i in res.json().get('items', []) if i.get('type') != 'success']
+                self.api.delete_campaign(draft_id)
+                raise Exception(f"campaign_checklist not ready: {problems}. Draft {draft_id} deleted")
 
 
             """ send newly created campaign""" 
